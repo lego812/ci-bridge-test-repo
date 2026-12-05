@@ -3,7 +3,7 @@ pipeline {
     stages {
         stage('Test') {
             steps {
-                sh 'npm.cmd test'
+                sh 'npm test'
             }
         }
     }
