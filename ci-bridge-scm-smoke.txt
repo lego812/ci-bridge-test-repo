@@ -1,0 +1,2 @@
+CI Bridge SCM migration smoke-test marker.
+Test branch only. No application or deployment changes.
