@@ -1,0 +1,4 @@
+CI-Bridge source-list smoke test. No application or deployment changes.
+ci-bridge에서 RLT_SRCL 아톰 실험을 위해 변경사항을 추가합니다.
+
+그리고 소스들을 선택할 수 있는지 보기 위해 하나 더 추가합니다.
