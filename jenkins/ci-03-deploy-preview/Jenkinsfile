@@ -1,0 +1,57 @@
+pipeline {
+  agent any
+    options { skipDefaultCheckout() }
+  parameters {
+    string(name: 'TICKET_ID', defaultValue: '')
+    string(name: 'TARGET_ENV', defaultValue: 'dev')
+    string(name: 'TARGET_BRANCH', defaultValue: 'main', description: 'CI-Bridge 저장소의 대상 브랜치')
+  }
+  stages {
+    stage('티켓 소스 브랜치 해석') {
+      options { timeout(time: 45, unit: 'SECONDS') }
+      steps {
+        script {
+          def ticket = params.TICKET_ID?.trim()
+          if (!ticket || !(ticket ==~ /CH[0-9]{4}-[0-9]{5}/)) {
+            error('실제 E-GENE 변경 티켓 ID가 필요합니다.')
+          }
+          if (!isUnix()) { error('이 실습 Job의 GitHub 조회 환경은 Linux입니다.') }
+          withEnv(['CI_BRIDGE_TICKET=' + ticket, 'PYTHONIOENCODING=utf-8']) {
+            env.SOURCE_BRANCH = sh(returnStdout: true, encoding: 'UTF-8', script: """
+python3 - <<'PY'
+import json, os, sys, urllib.request
+prefix = 'refs/heads/ticket-' + os.environ['CI_BRIDGE_TICKET'] + '-'
+url = 'https://api.github.com/repos/lego812/ci-bridge-test-repo/git/matching-refs/' + prefix.removeprefix('refs/')
+request = urllib.request.Request(url, headers={'Accept': 'application/vnd.github+json', 'User-Agent': 'ci-bridge-practice'})
+with urllib.request.urlopen(request, timeout=20) as response:
+    refs = json.load(response)
+branches = sorted({r['ref'][len('refs/heads/'):] for r in refs if r['ref'].startswith(prefix)})
+if len(branches) != 1:
+    sys.exit('티켓 브랜치가 정확히 1개여야 합니다. 후보: ' + str(len(branches)))
+print(branches[0])
+PY
+""").trim()
+          }
+          if (!(env.SOURCE_BRANCH?.startsWith('ticket-' + ticket + '-')) || env.SOURCE_BRANCH == params.TARGET_BRANCH) {
+            error('티켓 소스 브랜치 해석 결과가 유효하지 않습니다.')
+          }
+          echo 'SOURCE_BRANCH=' + env.SOURCE_BRANCH
+          echo 'TARGET_BRANCH=' + params.TARGET_BRANCH
+        }
+      }
+    }
+    stage('배포 계획 확인') {
+      steps {
+        script {
+          if (!(params.TARGET_ENV in ['dev', 'test'])) { error('실습에서는 dev 또는 test만 허용합니다.') }
+          echo "티켓: ${params.TICKET_ID}"
+          echo "대상 환경: ${params.TARGET_ENV}"
+          echo "소스 브랜치: ${env.SOURCE_BRANCH}"
+          echo "대상 브랜치: ${params.TARGET_BRANCH}"
+          echo '실습용 미리보기입니다. 실제 배포하지 않습니다.'
+        }
+      }
+    }
+  }
+}
+
