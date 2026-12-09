@@ -1,0 +1,106 @@
+pipeline {
+    agent any
+
+    options {
+        skipDefaultCheckout()
+        disableConcurrentBuilds()
+    }
+
+    environment {
+        IMAGE_REPOSITORY = 'ghcr.io/lego812/ci-bridge-itsm'
+    }
+
+    stages {
+        stage('Checkout') {
+            steps {
+                deleteDir()
+                script {
+                    def revision = checkout scm
+                    def commit = revision.GIT_COMMIT
+                    if (!(commit ==~ /[0-9a-f]{40}/)) {
+                        error('Git checkout did not return a full commit SHA.')
+                    }
+
+                    env.CHECKOUT_BRANCH = revision.GIT_BRANCH ?: ''
+                    env.IMAGE_REF = "${env.IMAGE_REPOSITORY}:${commit}"
+                    echo "Checked out ${env.CHECKOUT_BRANCH} at ${commit}"
+                }
+            }
+        }
+
+        stage('Test') {
+            steps {
+                script {
+                    if (isUnix()) {
+                        sh 'npm test'
+                    } else {
+                        bat 'npm test'
+                    }
+                }
+            }
+        }
+
+        stage('Build Image') {
+            steps {
+                script {
+                    if (isUnix()) {
+                        sh 'docker --context default build --file Dockerfile --tag "$IMAGE_REF" .'
+                    } else {
+                        bat 'docker --context default build --file Dockerfile --tag "%IMAGE_REF%" .'
+                    }
+                }
+            }
+        }
+
+        stage('Push Image to GHCR') {
+            when {
+                expression {
+                    // Pipeline from SCM reports GIT_BRANCH from checkout, not BRANCH_NAME.
+                    env.CHECKOUT_BRANCH in [
+                        'origin/argocd-helm-lab',
+                        'refs/remotes/origin/argocd-helm-lab',
+                        'refs/heads/argocd-helm-lab',
+                        'argocd-helm-lab'
+                    ]
+                }
+            }
+            steps {
+                script {
+                    def dockerConfigDir = "${pwd(tmp: true)}/ghcr"
+                    dir(dockerConfigDir) {
+                        try {
+                            // Keep this login out of the agent's usual Docker credential store.
+                            writeFile file: 'config.json', text: '{"auths":{"ghcr.io":{}}}\n'
+                            withEnv(["DOCKER_CONFIG=${dockerConfigDir}"]) {
+                                withCredentials([usernamePassword(
+                                    credentialsId: 'ghcr-push',
+                                    usernameVariable: 'GHCR_USERNAME',
+                                    passwordVariable: 'GHCR_TOKEN'
+                                )]) {
+                                    if (isUnix()) {
+                                        sh '''
+                                            set +x
+                                            set -eu
+                                            printf '%s\\n' "$GHCR_TOKEN" | docker --context default login ghcr.io --username "$GHCR_USERNAME" --password-stdin
+                                            docker --context default push "$IMAGE_REF"
+                                        '''
+                                    } else {
+                                        powershell '''
+                                            $env:GHCR_TOKEN | docker --context default login ghcr.io --username $env:GHCR_USERNAME --password-stdin
+                                            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                                            docker --context default push $env:IMAGE_REF
+                                            exit $LASTEXITCODE
+                                        '''
+                                    }
+                                }
+                            }
+                        } finally {
+                            deleteDir()
+                        }
+                    }
+                    echo "Published ${env.IMAGE_REF}"
+                }
+            }
+        }
+    }
+}
