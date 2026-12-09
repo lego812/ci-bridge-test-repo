@@ -6,8 +6,13 @@ pipeline {
         disableConcurrentBuilds()
     }
 
+    triggers {
+        pollSCM('H/5 * * * *')
+    }
+
     environment {
         IMAGE_REPOSITORY = 'ghcr.io/lego812/ci-bridge-test-image'
+        GITOPS_REPOSITORY = 'https://github.com/lego812/ci-bridge-test-repo.git'
     }
 
     stages {
@@ -16,14 +21,18 @@ pipeline {
                 deleteDir()
                 script {
                     def revision = checkout scm
+                    if (!(revision.GIT_BRANCH in ['origin/main', 'refs/remotes/origin/main', 'refs/heads/main', 'main'])) {
+                        error('Configure the Pipeline SCM to check out main.')
+                    }
+
                     def commit = revision.GIT_COMMIT
                     if (!(commit ==~ /[0-9a-f]{40}/)) {
                         error('Git checkout did not return a full commit SHA.')
                     }
 
-                    env.CHECKOUT_BRANCH = revision.GIT_BRANCH ?: ''
+                    env.IMAGE_TAG = commit
                     env.IMAGE_REF = "${env.IMAGE_REPOSITORY}:${commit}"
-                    echo "Checked out ${env.CHECKOUT_BRANCH} at ${commit}"
+                    echo "Checked out ${revision.GIT_BRANCH} at ${commit}"
                 }
             }
         }
@@ -53,17 +62,6 @@ pipeline {
         }
 
         stage('Push Image to GHCR') {
-            when {
-                expression {
-                    // Pipeline from SCM reports GIT_BRANCH from checkout, not BRANCH_NAME.
-                    env.CHECKOUT_BRANCH in [
-                        'origin/main',
-                        'refs/remotes/origin/main',
-                        'refs/heads/main',
-                        'main'
-                    ]
-                }
-            }
             steps {
                 script {
                     def dockerConfigDir = "${pwd(tmp: true)}/ghcr"
@@ -99,6 +97,25 @@ pipeline {
                         }
                     }
                     echo "Published ${env.IMAGE_REF}"
+                    env.IMAGE_PUBLISHED = 'true'
+                }
+            }
+        }
+
+        stage('Update GitOps Release') {
+            when {
+                expression { env.IMAGE_PUBLISHED == 'true' }
+            }
+            steps {
+                withCredentials([gitUsernamePassword(credentialsId: 'gitops-push', gitToolName: 'Default')]) {
+                    script {
+                        // Keep the release checkout outside Jenkins SCM polling.
+                        if (isUnix()) {
+                            sh 'node jenkins/ci-04-image-publish/promote-release.mjs "$GITOPS_REPOSITORY" "$IMAGE_REPOSITORY" "$IMAGE_TAG"'
+                        } else {
+                            bat 'node jenkins/ci-04-image-publish/promote-release.mjs "%GITOPS_REPOSITORY%" "%IMAGE_REPOSITORY%" "%IMAGE_TAG%"'
+                        }
+                    }
                 }
             }
         }

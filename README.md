@@ -19,21 +19,24 @@ npm test
 1. 실습 브랜치에서 `src/index.html`을 수정한 뒤 `main`을 대상으로 Pull Request를 열고 **Checks** 탭에서 테스트 결과를 확인합니다.
 2. 실패 흐름을 실습하려면 `id="practices"`를 `id="practices-check"`로 바꿔 push합니다. 링크 검사 실패를 확인한 뒤 ID를 되돌리면 검사가 다시 통과합니다.
 
-## Jenkins 이미지 빌드와 GHCR 게시
+## Jenkins 이미지 게시와 배포 태그 갱신
 
-[`ci-04-image-publish`](jenkins/ci-04-image-publish/Jenkinsfile) 잡은 Jenkins 작업공간에 체크아웃한 소스로 `npm test`를 실행한 뒤, 루트 `Dockerfile`로 이미지를 빌드합니다. 테스트와 빌드에 모두 성공한 `argocd-helm-lab` 체크아웃만 `ghcr.io/lego812/ci-bridge-itsm:<전체 커밋 SHA>`를 게시합니다. Kubernetes 배포는 Argo CD가 담당합니다.
+[`ci-04-image-publish`](jenkins/ci-04-image-publish/Jenkinsfile) 잡은 `main`을 체크아웃해 `npm test`를 실행하고, 루트 `Dockerfile`로 이미지를 빌드해 `ghcr.io/lego812/ci-bridge-test-image:<전체 커밋 SHA>`에 게시합니다. 게시가 성공하면 `release`의 `app/values.yaml`에 방금 게시한 이미지 저장소와 태그를 반영합니다. 같은 SHA를 다시 게시해도 `release`에 커밋을 추가하지 않습니다.
+
+Argo CD는 `targetRevision: release`, `path: app`의 차트를 읽어 Sync 시 배포합니다.
 
 ### Jenkins 설정
 
-1. `ci-04-image-publish`라는 새 **Pipeline** 잡을 만듭니다. **Definition**은 **Pipeline script from SCM**, **SCM**은 **Git**으로 선택합니다. 저장소는 `https://github.com/lego812/ci-bridge-test-repo.git`, **Branch Specifier**는 `*/argocd-helm-lab`, **Script Path**는 `jenkins/ci-04-image-publish/Jenkinsfile`로 설정합니다.
-2. 이 잡에서 사용할 수 있는 Jenkins Credentials에 **Username with password**를 등록합니다. ID는 `ghcr-push`입니다. Username에는 GHCR에 게시할 GitHub 사용자명, Password에는 `write:packages` 권한이 있는 GitHub personal access token (classic)을 입력합니다. 해당 계정에 `lego812/ci-bridge-itsm` 패키지를 생성하거나 쓰는 권한이 있어야 합니다.
-3. 잡을 실행할 에이전트 계정에서 `git --version`, `node --version`, `npm --version`, `docker --context default version`을 확인합니다. Node.js 24 이상과 npm이 필요합니다. Docker CLI가 설치되어 있고, Docker의 기본 컨텍스트로 접속하는 Linux 컨테이너 데몬에서 이미지를 빌드할 권한이 있어야 합니다. Windows 에이전트에서는 PowerShell도 사용할 수 있어야 합니다. 에이전트가 Docker Hub와 GHCR에 접속할 수 있어야 합니다.
+1. `ci-04-image-publish` Pipeline 잡의 Definition을 **Pipeline script from SCM**, SCM을 **Git**으로 설정합니다. 저장소는 `https://github.com/lego812/ci-bridge-test-repo.git`, Branch Specifier는 `*/main`, Script Path는 `jenkins/ci-04-image-publish/Jenkinsfile`입니다. 첫 실행에서 Jenkinsfile의 SCM 폴링이 등록됩니다. 폴링 대상은 잡의 `main` 체크아웃이며, 태그를 갱신할 때는 별도의 Git 명령으로 `release`를 가져옵니다.
+2. GHCR 게시에는 기존 **Username with password** 자격 증명 `ghcr-push`를 사용합니다. GitHub 사용자와 토큰에는 `lego812/ci-bridge-test-image`에 이미지를 게시할 권한이 필요합니다.
+3. `release` 갱신 전용 **Username with password** 자격 증명을 `gitops-push` ID로 등록합니다. Username에는 GitHub 사용자명, Password에는 해당 저장소에 쓸 수 있는 GitHub 토큰을 입력합니다. 이 계정이 브랜치 규칙에 따라 `release`에 푸시할 수 있어야 합니다. 원격 `release`에는 `app/values.yaml`이 있어야 합니다.
+4. 에이전트에는 Git, Node.js 24 이상, npm, Docker CLI가 필요합니다. `docker --context default version`으로 Linux 컨테이너 데몬에 접속할 수 있는지 확인합니다. Windows 에이전트에는 PowerShell도 필요합니다. 에이전트는 GitHub, Docker Hub, GHCR에 접속할 수 있어야 합니다.
 
-### 첫 게시 확인
+### 첫 배포 확인
 
-1. 대상 브랜치에 변경을 반영할 때 루트 `Dockerfile`도 포함합니다. Jenkins의 원격 체크아웃에 이 파일이 있어야 합니다.
-2. Jenkins 콘솔에서 `Checkout`, `Test`, `Build Image`, `Push Image to GHCR`가 모두 성공했는지 확인합니다. `Published ghcr.io/lego812/ci-bridge-itsm:<SHA>`에 표시된 태그를 `Checkout`에 출력된 40자리 SHA와 대조합니다.
-3. GitHub Packages의 `ci-bridge-itsm`에서 같은 40자리 태그가 있는지 확인합니다. Helm에 사용할 값은 확인한 태그입니다.
+1. Jenkins 콘솔의 `Published` 메시지와 GitHub Packages의 `ci-bridge-test-image`에서 `main` 체크아웃의 40자리 SHA 태그를 확인합니다.
+2. `Update GitOps Release` 단계가 성공하면 원격 `release`의 `app/values.yaml`에서 `image.tag`가 그 SHA와 일치하는지 확인합니다. 푸시가 다른 변경과 충돌하면 `release`를 확인한 뒤 잡을 다시 실행할 수 있습니다.
+3. Argo CD에서 `release`를 대상으로 Sync한 뒤 Deployment의 이미지 태그를 확인합니다.
 
 ## 프로젝트 구조
 
