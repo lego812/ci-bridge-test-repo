@@ -57,10 +57,10 @@ pipeline {
                 expression {
                     // Pipeline from SCM reports GIT_BRANCH from checkout, not BRANCH_NAME.
                     env.CHECKOUT_BRANCH in [
-                        'origin/argocd-helm-lab',
-                        'refs/remotes/origin/argocd-helm-lab',
-                        'refs/heads/argocd-helm-lab',
-                        'argocd-helm-lab'
+                        'origin/main',
+                        'refs/remotes/origin/main',
+                        'refs/heads/main',
+                        'main'
                     ]
                 }
             }
