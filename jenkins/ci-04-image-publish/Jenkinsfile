@@ -7,7 +7,7 @@ pipeline {
     }
 
     environment {
-        IMAGE_REPOSITORY = 'ghcr.io/lego812/ci-bridge-itsm'
+        IMAGE_REPOSITORY = 'ghcr.io/lego812/ci-bridge-test-image'
     }
 
     stages {
