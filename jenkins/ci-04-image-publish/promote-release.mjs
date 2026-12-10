@@ -1,19 +1,29 @@
 import { spawnSync } from 'node:child_process';
-import { lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
-const [sourceUrl, imageRepository, imageTag] = process.argv.slice(2);
+const [sourceUrl, imageRepository, imageTag, sourceDirectory = process.cwd()] = process.argv.slice(2);
 const valuesPath = 'app/values.yaml';
+const gitEnv = { ...process.env, GIT_TERMINAL_PROMPT: '0' };
+// Keep Git's destructive commands scoped to the temporary checkout.
+for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE',
+  'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES']) {
+  delete gitEnv[key];
+}
 
-function runGit(directory, args) {
+function runGit(directory, args, { capture = false, acceptedCodes = [0] } = {}) {
   const result = spawnSync('git', ['-c', 'credential.helper=', ...args], {
     cwd: directory,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
-    stdio: 'inherit',
+    env: gitEnv,
+    encoding: 'utf8',
+    stdio: ['ignore', capture ? 'pipe' : 'inherit', 'inherit'],
   });
   if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error(`Git failed with ${result.signal ?? `exit code ${result.status}`}.`);
+  if (!acceptedCodes.includes(result.status)) {
+    throw new Error(`Git failed with ${result.signal ?? `exit code ${result.status}`}.`);
+  }
+  return result;
 }
 
 function findImageField(lines, indent, key) {
@@ -37,9 +47,7 @@ function findImageField(lines, indent, key) {
   };
 }
 
-function updateRelease(directory) {
-  runGit(directory, ['clone', '--single-branch', '--branch', 'release', '--depth', '1', '--', sourceUrl, '.']);
-  const values = join(directory, valuesPath);
+function updateImage(values) {
   if (!lstatSync(values).isFile()) throw new Error(`${valuesPath} must be a regular file.`);
 
   const original = readFileSync(values, 'utf8');
@@ -57,31 +65,65 @@ function updateRelease(directory) {
   if (!indent) throw new Error(`Expected image fields in ${valuesPath}.`);
   const repository = findImageField(imageLines, indent, 'repository');
   const tag = findImageField(imageLines, indent, 'tag');
-  if (tag.value === imageTag) {
-    if (repository.value !== imageRepository) {
-      throw new Error('Release already has this tag but image.repository points to a different image.');
-    }
-    console.log(`Release already references ${imageRepository}:${imageTag}.`);
+  if (repository.value !== imageRepository) lines[start + repository.index] = repository.format(imageRepository);
+  if (tag.value !== imageTag) lines[start + tag.index] = tag.format(imageTag);
+  const updated = lines.join(newline);
+  if (updated !== original) writeFileSync(values, updated, 'utf8');
+}
+
+function updateRelease(directory, chartBackup) {
+  runGit(directory, ['init', '--quiet', '--initial-branch=main']);
+  runGit(directory, ['remote', 'add', 'origin', sourceUrl]);
+
+  // ls-remote returns 2 for an absent ref. Network and authentication failures are fatal.
+  const release = runGit(directory, ['ls-remote', '--exit-code', 'origin', 'refs/heads/release'],
+    { capture: true, acceptedCodes: [0, 2] });
+  if (release.status === 0) {
+    runGit(directory, ['fetch', '--no-tags', '--depth=1', 'origin', 'refs/heads/release:refs/remotes/origin/release']);
+    runGit(directory, ['checkout', '-B', 'release', 'origin/release']);
+  } else {
+    runGit(directory, ['checkout', '--orphan', 'release']);
+  }
+
+  runGit(directory, ['rm', '-rf', '--ignore-unmatch', '--', '.']);
+  runGit(directory, ['clean', '-ffdx']);
+  cpSync(chartBackup, join(directory, 'app'), { recursive: true, verbatimSymlinks: true });
+  updateImage(join(directory, valuesPath));
+
+  runGit(directory, ['add', '-A', '--force']);
+  const { stdout: tree } = runGit(directory, ['write-tree'], { capture: true });
+  const { stdout: root } = runGit(directory, ['ls-tree', '-z', '--format=%(objecttype):%(path)', tree.trim()],
+    { capture: true });
+  if (root !== 'tree:app\0') throw new Error('The release commit must contain only app/ at the root.');
+
+  const changes = runGit(directory, ['diff', '--cached', '--quiet'], { acceptedCodes: [0, 1] });
+  if (changes.status === 0) {
+    console.log(`Release already contains the same chart for ${imageRepository}:${imageTag}.`);
     return;
   }
 
-  if (repository.value !== imageRepository) lines[start + repository.index] = repository.format(imageRepository);
-  lines[start + tag.index] = tag.format(imageTag);
-  writeFileSync(values, lines.join(newline), 'utf8');
-
-  runGit(directory, ['add', '--', valuesPath]);
   runGit(directory, ['-c', 'user.name=Jenkins', '-c', 'user.email=jenkins@users.noreply.github.com',
-    'commit', '-m', `Deploy ITSM image ${imageTag}`]);
-  runGit(directory, ['push', 'origin', 'HEAD:refs/heads/release']);
+    'commit', '-m', `chore(release): deploy image ${imageTag}`]);
+  const { stdout: committed } = runGit(directory, ['rev-parse', 'HEAD', 'HEAD^{tree}'], { capture: true });
+  const [commit, committedTree] = committed.trim().split(/\r?\n/);
+  if (committedTree !== tree.trim()) throw new Error('The release commit differs from the verified app/ tree.');
+
+  runGit(directory, ['push', 'origin', `${commit}:refs/heads/release`]);
 }
 
 if (!sourceUrl || !/^ghcr\.io\/[\w./-]+$/.test(imageRepository ?? '') || !/^[a-f0-9]{40}$/.test(imageTag ?? '')) {
   throw new Error('Expected a Git repository, a GHCR image repository, and a 40-character commit SHA.');
 }
 
-const directory = mkdtempSync(join(tmpdir(), 'itsm-gitops-release-'));
+const sourceChart = resolve(sourceDirectory, 'app');
+if (!lstatSync(sourceChart).isDirectory()) throw new Error('The source checkout must contain an app/ directory.');
+const temporary = mkdtempSync(join(tmpdir(), 'itsm-gitops-release-'));
 try {
-  updateRelease(directory);
+  const chartBackup = join(temporary, 'app-chart');
+  cpSync(sourceChart, chartBackup, { recursive: true, verbatimSymlinks: true });
+  const checkout = join(temporary, 'checkout');
+  mkdirSync(checkout);
+  updateRelease(checkout, chartBackup);
 } finally {
-  rmSync(directory, { recursive: true, force: true });
+  rmSync(temporary, { recursive: true, force: true });
 }

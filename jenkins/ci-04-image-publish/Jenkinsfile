@@ -109,11 +109,11 @@ pipeline {
             steps {
                 withCredentials([gitUsernamePassword(credentialsId: 'gitops-push', gitToolName: 'Default')]) {
                     script {
-                        // Keep the release checkout outside Jenkins SCM polling.
+                        // Promote only the app/ chart from the main workspace that produced this image.
                         if (isUnix()) {
-                            sh 'node jenkins/ci-04-image-publish/promote-release.mjs "$GITOPS_REPOSITORY" "$IMAGE_REPOSITORY" "$IMAGE_TAG"'
+                            sh 'node jenkins/ci-04-image-publish/promote-release.mjs "$GITOPS_REPOSITORY" "$IMAGE_REPOSITORY" "$IMAGE_TAG" "$WORKSPACE"'
                         } else {
-                            bat 'node jenkins/ci-04-image-publish/promote-release.mjs "%GITOPS_REPOSITORY%" "%IMAGE_REPOSITORY%" "%IMAGE_TAG%"'
+                            bat 'node jenkins/ci-04-image-publish/promote-release.mjs "%GITOPS_REPOSITORY%" "%IMAGE_REPOSITORY%" "%IMAGE_TAG%" "%WORKSPACE%"'
                         }
                     }
                 }
